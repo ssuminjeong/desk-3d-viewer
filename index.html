@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<title>책상 3D로 둘러보기</title>
+<meta name="claude:search" content="An interactive 3D office desk rebuilt from a phone video. Drag to orbit, scroll or pinch to zoom, double-click an object to look closer, and replay the phone's camera path beside the original video. Full-screen 3D viewer with a monitor, black PC tower, fan, keyboard and leather bag, in Korean.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1b1a19;--ink:#f6f4ec;--cap:#f6f4ec;--key:#efe89c}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans KR","Apple SD Gothic Neo",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+#stage{flex:1;position:relative;min-height:0}
+#pane{position:absolute;inset:0}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#phone,#tags,#bar2{display:none}
+.compare #phone,.compare #pane{position:absolute;inset:auto;top:var(--t);width:var(--w);height:var(--h)}
+.compare #phone{display:block;left:var(--l);background:#000;object-fit:fill}
+.compare #pane{left:calc(var(--l) + var(--w) + 4px)}
+.compare canvas{cursor:default}
+.compare #tags{display:block}
+#tags span{position:absolute;top:calc(var(--t) + var(--h) - 40px);padding:3px 10px;border-radius:6px;background:#1b1a19;color:var(--ink);font-size:14px;font-weight:600}
+#tags span:first-child{left:calc(var(--l) + 10px)}
+#tags span:last-child{left:calc(var(--l) + var(--w) + 14px)}
+.compare~footer #bar2{display:flex;align-items:center;gap:12px;flex:1 1 100%}
+#bar2 input{flex:1;height:44px;accent-color:var(--key);cursor:pointer}
+#bar2 output{font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#bar2 button{min-width:84px}
+input:focus-visible{outline:3px solid var(--key);outline-offset:2px}
+canvas:active{cursor:grabbing}
+canvas:focus-visible{outline:3px solid var(--key);outline-offset:-3px}
+#load{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;background:var(--bg);text-align:center;padding:24px}
+#load[hidden]{display:none}
+progress{width:min(280px,70vw);height:8px;accent-color:var(--key)}
+footer{display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;padding:12px 20px 14px}
+h1{font-size:20px;line-height:1.2;margin:0;font-weight:600}
+footer p{margin:2px 0 0;font-size:14px;color:#c9c5b8}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto}
+button{font:600 15px/1 inherit;font-family:inherit;min-height:44px;padding:0 15px;border:0;border-radius:8px;background:var(--cap);color:#232220;box-shadow:0 4px 0 #a9a595;cursor:pointer}
+button:active{transform:translateY(3px);box-shadow:0 1px 0 #a9a595}
+button[aria-pressed=true]{background:var(--key);box-shadow:0 4px 0 #a39c4f}
+button:focus-visible{outline:3px solid var(--key);outline-offset:3px}
+@media(max-width:700px){footer{padding:10px 12px 14px}nav{margin:0;gap:8px 6px}button{padding:0 11px;font-size:14px}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head><body>
+<div id="stage"><video id="phone" muted playsinline preload="none" aria-label="직접 찍은 원본 영상"></video><div id="pane"><canvas id="view" tabindex="0" aria-label="책상 3D 장면"></canvas></div><div id="tags"><span>원본 영상</span><span>3D 장면</span></div>
+<div id="load" role="status"><span id="msg">3D 장면을 불러오는 중</span><progress id="bar" max="1" value="0"></progress></div></div>
+<footer><div id="bar2"><button id="toggle">일시정지</button><input id="seek" type="range" min="0" max="12.53" step="0.01" value="0" aria-label="재생 위치"><output id="time">0.0초</output></div><div><h1>책상 3D로 둘러보기</h1><p id="help">드래그로 돌리기, 휠로 확대, 오른쪽 드래그로 이동, 더블클릭으로 가까이 보기</p></div>
+<nav id="nav" aria-label="시점"></nav></footer>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $ = id => document.getElementById(id);
+let HELP = $('help').textContent;
+const fail = e => { console.error(e); $('load').hidden = false; $('msg').textContent = '장면을 불러오지 못했습니다. 페이지를 새로고침해 주세요.'; $('bar').hidden = true; };
+if (matchMedia('(pointer:coarse)').matches) $('help').textContent = HELP = '한 손가락으로 돌리기, 두 손가락으로 확대와 이동, 두 번 탭해서 가까이 보기';
+
+// The data uses Blender axes (z up, metres); three.js is y up.
+const pos = (x, y, z) => new THREE.Vector3(x, z, -y);
+const VIEWS = {
+  all:     {name: '전체',      from: pos(.62, -1.02, .86),  to: pos(.06, -.02, .24)},
+  monitor: {name: '모니터 앞', from: pos(.32, -.75, .50),   to: pos(.30, .10, .34)},
+  pc:      {name: 'PC와 선풍기', from: pos(.36, -.52, .62), to: pos(-.14, .10, .46)},
+  bag:     {name: '가방',      from: pos(.18, -.72, .42),   to: pos(-.24, -.16, .14)},
+  top:     {name: '위에서',    from: pos(.08, -.18, 1.55),  to: pos(.08, -.02, 0)}
+};
+const BASE_EXPOSURE = .45;
+
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({canvas, antialias: true, powerPreference: 'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.LinearToneMapping;
+renderer.toneMappingExposure = 2 ** BASE_EXPOSURE;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, .01, 40);
+const controls = new OrbitControls(camera, canvas);
+Object.assign(controls, {enableDamping: true, dampingFactor: .09, minDistance: .1, maxDistance: 2.2, maxPolarAngle: 1.75, zoomToCursor: true, rotateSpeed: .7});
+
+let dirty = true, fly = null, play = false, data;
+const redraw = () => { dirty = true; };
+controls.addEventListener('change', redraw);
+controls.addEventListener('start', () => { fly = null; stopPlay(); press(null); });
+
+const press = id => { for (const b of $('nav').children) b.setAttribute('aria-pressed', b.dataset.v === id); };
+$('nav').innerHTML = Object.entries(VIEWS).map(([k, v]) => `<button data-v="${k}" aria-pressed="false">${v.name}</button>`).join('') + '<button data-v="path" aria-pressed="false">영상처럼 보기</button>';
+$('nav').addEventListener('click', e => {
+  const k = e.target.dataset.v; if (!k || !data) return;
+  if (k === 'path') { if (play) { stopPlay(); go(VIEWS.all.from, VIEWS.all.to); press('all'); } else startPlay().catch(fail); return; }
+  stopPlay(); go(VIEWS[k].from, VIEWS[k].to); press(k);
+});
+
+const fit = v => { // narrow screens step back so the desk still fits
+  const s = Math.max(1, Math.min(1.45, 1.15 / camera.aspect)); return v.to.clone().add(v.from.clone().sub(v.to).multiplyScalar(s));
+};
+const viewFov = () => camera.aspect < 1 ? 56 : 45;
+function go(from, to) {
+  const end = fit({from, to});
+  if (matchMedia('(prefers-reduced-motion:reduce)').matches) { camera.position.copy(end); controls.target.copy(to); redraw(); return; }
+  fly = {t: performance.now(), a: camera.position.clone(), b: end, c: controls.target.clone(), d: to.clone()};
+}
+function stopPlay() {
+  if (!play) return;
+  play = false; phone.pause(); $('stage').classList.remove('compare'); $('help').textContent = HELP; size(); controls.enabled = true;
+  const d = camera.getWorldDirection(new THREE.Vector3());
+  controls.target.copy(camera.position).addScaledVector(d, .55);
+  camera.up.set(0, 1, 0); camera.fov = viewFov(); camera.updateProjectionMatrix(); renderer.toneMappingExposure = 2 ** BASE_EXPOSURE; redraw();
+}
+const phone = $('phone'); let opening = false;
+async function startPlay() {
+  if (opening) return; opening = true;
+  try {
+    if (!phone.src) { // read as a whole file so that every position can be reached at once
+      const b = document.querySelector('[data-v=path]'); b.textContent = '영상 여는 중';
+      try { phone.src = URL.createObjectURL(new Blob([await bytes('phone.mp4', () => {})], {type: 'video/mp4'})); await new Promise((ok, no) => { phone.onloadeddata = ok; phone.onerror = () => no(new Error('video')); phone.load(); }); }
+      finally { b.textContent = '영상처럼 보기'; }
+    }
+  } finally { opening = false; }
+  fly = null; play = true; controls.enabled = false; press('path'); $('stage').classList.add('compare'); $('help').textContent = '막대를 끌면 원하는 순간에 멈춰서 비교할 수 있습니다'; size();
+  phone.currentTime = 0; phone.play().catch(() => {}); redraw();
+}
+const label = () => { $('toggle').textContent = phone.ended ? '다시 재생' : phone.paused ? '재생' : '일시정지'; };
+for (const e of ['play', 'pause', 'ended']) phone.addEventListener(e, label);
+$('toggle').addEventListener('click', () => { if (phone.paused) phone.play().catch(() => {}); else phone.pause(); });
+$('seek').addEventListener('input', e => { phone.pause(); phone.currentTime = +e.target.value; });
+let shown = 0; // time of the video frame on screen; the 3D view is drawn for the same moment
+if (phone.requestVideoFrameCallback) { const tick = (_, m) => { shown = m.mediaTime; phone.requestVideoFrameCallback(tick); }; phone.requestVideoFrameCallback(tick); }
+else for (const e of ['timeupdate', 'seeked']) phone.addEventListener(e, () => { shown = phone.currentTime; });
+let last = -1;
+function followPhone() { // the solved phone positions, 3.75 per second
+  if (!phone.requestVideoFrameCallback) shown = phone.currentTime;
+  if (shown === last && !dirty) return; last = shown;
+  if (document.activeElement !== $('seek') || !phone.paused) $('seek').value = shown;
+  $('time').textContent = shown.toFixed(1) + '초';
+  const n = data.cams.length, t = Math.min(n - 1.0001, shown * 3.75);
+  const i = Math.floor(t), u = t - i, A = data.cams[i], B = data.cams[i + 1], mix = (a, b) => a.map((x, j) => x + (b[j] - x) * u);
+  const p = mix(A.p, B.p), f = mix(A.R[2], B.R[2]), d = mix(A.R[1], B.R[1]);
+  camera.position.copy(pos(...p)); camera.up.copy(pos(-d[0], -d[1], -d[2])); camera.lookAt(camera.position.clone().add(pos(...f)));
+  camera.fov = 2 * Math.atan(960 / data.f) * 180 / Math.PI; camera.updateProjectionMatrix();
+  renderer.toneMappingExposure = 2 ** (data.ex[i] + (data.ex[i + 1] - data.ex[i]) * u); redraw();
+}
+
+const ray = new THREE.Raycaster();
+function closer(x, y) {
+  if (play) return;
+  const r = canvas.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, 1 - (y - r.top) / r.height * 2), camera);
+  const h = ray.intersectObjects(scene.children, false).find(h => !h.object.userData.clear); if (!h || h.distance > 4) return;
+  stopPlay(); press(null);
+  const d = Math.max(.22, h.distance * .45), dir = camera.position.clone().sub(h.point).normalize();
+  fly = {t: performance.now(), a: camera.position.clone(), b: h.point.clone().addScaledVector(dir, d), c: controls.target.clone(), d: h.point.clone()};
+}
+let tap = null, down = null; // phones do not all send dblclick, so double taps are read from pointer events
+canvas.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY}; });
+canvas.addEventListener('pointerup', e => {
+  if (e.pointerType !== 'touch' || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) { tap = null; return; }
+  if (tap && e.timeStamp - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 30) { tap = null; closer(e.clientX, e.clientY); } else tap = {t: e.timeStamp, x: e.clientX, y: e.clientY};
+});
+canvas.addEventListener('dblclick', e => { if (e.pointerType !== 'touch' && !matchMedia('(pointer:coarse)').matches) closer(e.clientX, e.clientY); });
+canvas.addEventListener('keydown', e => {
+  const k = {ArrowLeft: [-.12, 0, 1], ArrowRight: [.12, 0, 1], ArrowUp: [0, -.1, 1], ArrowDown: [0, .1, 1], '+': [0, 0, .85], '=': [0, 0, .85], '-': [0, 0, 1.18]}[e.key]; if (!k || play) return;
+  e.preventDefault(); fly = null; stopPlay(); press(null);
+  const s = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+  s.theta += k[0]; s.phi = Math.min(1.75, Math.max(.05, s.phi + k[1])); s.radius = Math.min(2.2, Math.max(.1, s.radius * k[2]));
+  camera.position.setFromSpherical(s).add(controls.target); redraw();
+});
+
+// ---- loading
+async function bytes(url, on) {
+  const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status);
+  const rd = r.body.getReader(), all = []; let n = 0;
+  for (;;) { const {done, value} = await rd.read(); if (done) break; all.push(value); n += value.length; on(n); }
+  const o = new Uint8Array(n); let i = 0; for (const c of all) { o.set(c, i); i += c.length; } return o.buffer;
+}
+function unpack(json) { // mesh.json: the binary mesh data as base64 pieces
+  const parts = JSON.parse(new TextDecoder().decode(json)).map(s => Uint8Array.from(atob(s), c => c.charCodeAt(0))), out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let i = 0; for (const p of parts) { out.set(p, i); i += p.length; } return out.buffer;
+}
+const texLoader = new THREE.TextureLoader();
+async function tex(name, srgb) {
+  const t = await texLoader.loadAsync(name); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = t.wrapT = srgb ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.anisotropy = 8; return t;
+}
+async function reflections() { // env.png stores sqrt(light / 16)
+  const im = await new THREE.ImageLoader().loadAsync('env.png'), w = im.width, h = im.height, c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); g.drawImage(im, 0, 0); const s = g.getImageData(0, 0, w, h).data, f = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const a = (y * w + x) * 4, b = ((h - 1 - y) * w + x) * 4; for (let k = 0; k < 3; k++) f[b + k] = (s[a + k] / 255) ** 2 * 16; f[b + 3] = 1; }
+  const t = new THREE.DataTexture(f, w, h, THREE.RGBAFormat, THREE.FloatType); t.mapping = THREE.EquirectangularReflectionMapping; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
+  return new THREE.PMREMGenerator(renderer).fromEquirectangular(t).texture;
+}
+// All diffuse light was computed in Cycles and is read back here: from a light map (A, B) or from vertices (C).
+function baked(m, kind, map) {
+  const vert = kind === 'C';
+  m.onBeforeCompile = s => {
+    if (!vert) s.uniforms.bakeMap = {value: map};
+    s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 light; varying vec3 vLight;`).replace('#include <begin_vertex>', `#include <begin_vertex>\nvLight = light.xyz;`);
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vLight; ${vert ? '' : 'uniform sampler2D bakeMap;'}`)
+      .replace('#include <lights_fragment_maps>', `
+        vec3 lit = ${vert ? 'vLight' : 'texture2D(bakeMap, vLight.xy).rgb'}; lit *= lit * 2.0;
+        irradiance += lit * PI;
+        radiance += getIBLRadiance(geometryViewDir, geometryNormal, material.roughness) * clamp(dot(lit, vec3(.8)), .04, 1.0);`);
+  };
+  m.customProgramCacheKey = () => 'baked' + (vert ? 'V' : 'M');
+  return m;
+}
+function material(name, kind, maps) {
+  const d = data.mats[name], color = new THREE.Color().setRGB(...d.color, THREE.LinearSRGBColorSpace);
+  if (kind === 'E') return new THREE.MeshBasicMaterial({color: new THREE.Color().setRGB(...d.emit, THREE.LinearSRGBColorSpace), side: THREE.DoubleSide});
+  const flat = (hex, opacity) => Object.assign(new THREE.MeshBasicMaterial({color: hex, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide}), {userData: {clear: true}});
+  if (name === 'Clear acrylic') return flat(0x8f8778, .16);
+  if (name === 'Clear film') return flat(0xd9dcda, .13);
+  if (d.glass) return Object.assign(new THREE.MeshStandardMaterial({color: 0, roughness: .02, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, envMapIntensity: .05}), {userData: {clear: true}});
+  const m = new THREE.MeshPhysicalMaterial({color, roughness: d.rough, metalness: d.metal, specularIntensity: Math.min(1, d.spec * 2), clearcoat: d.coat, side: kind === 'A' ? THREE.FrontSide : THREE.DoubleSide});
+  if (d.tex) { m.map = maps[d.tex]; m.color.set(0xffffff); m.map.repeat.set(...d.scale); }
+  if (d.emit) { m.emissive.setRGB(...d.emit, THREE.LinearSRGBColorSpace); m.emissiveMap = m.map; }
+  if (d.trans) { m.transparent = true; m.opacity = 1 - d.trans * .8; m.depthWrite = d.trans < .5; }
+  return baked(m, kind, maps['light_' + kind]);
+}
+async function start() {
+  data = await (await fetch('scene.json')).json();
+  const names = [...new Set(Object.values(data.mats).map(m => m.tex).filter(Boolean))], maps = {};
+  const [buf, env] = await Promise.all([bytes('mesh.json', n => { $('bar').value = n / data.bytes; }).then(unpack), reflections(),
+    ...names.map(async n => { maps[n] = await tex(n + '.webp', true); }), ...['light_A', 'light_B'].map(async n => { maps[n] = await tex(n + '.webp', false); })]);
+  scene.environment = env;
+  const at = (T, r, size, norm) => new THREE.BufferAttribute(new T(buf, r[0], r[1]), size, norm);
+  for (const p of data.parts) {
+    const g = new THREE.BufferGeometry();
+    // positions are 16-bit within each part's box; turn z-up into y-up here
+    const q = new Uint16Array(buf, ...p.p), v = new Int8Array(buf, ...p.nr), f = new Float32Array(p.n * 3), h = new Int8Array(p.n * 3);
+    for (let i = 0; i < p.n; i++) {
+      const [x, y, z] = [0, 1, 2].map(k => p.lo[k] + q[i * 4 + k] / 65535 * p.sp[k]);
+      f[i * 3] = x; f[i * 3 + 1] = z; f[i * 3 + 2] = -y; h[i * 3] = v[i * 4]; h[i * 3 + 1] = v[i * 4 + 2]; h[i * 3 + 2] = -v[i * 4 + 1];
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(f, 3)); g.setAttribute('normal', new THREE.BufferAttribute(h, 3, true));
+    if (p.k !== 'E') g.setAttribute('light', p.k === 'C' ? at(Uint8Array, p.l, 4, true) : at(Uint16Array, p.l, 2, true));
+    if (p.uv) g.setAttribute('uv', at(Float32Array, p.uv, 2));
+    g.setIndex(at(p.i32 ? Uint32Array : Uint16Array, p.i, 1));
+    const mesh = new THREE.Mesh(g, material(p.m, p.k, maps));
+    mesh.userData.clear = !!mesh.material.userData.clear; if (mesh.material.transparent) mesh.renderOrder = 2;
+    scene.add(mesh);
+  }
+  size(); camera.position.copy(fit(VIEWS.all)); controls.target.copy(VIEWS.all.to); controls.update(); press('all'); redraw();
+  $('load').hidden = true; canvas.dataset.ready = '1';
+}
+function size() {
+  const W = $('stage').clientWidth, H = $('stage').clientHeight; if (!W || !H) return;
+  if (play) { // two 9:16 pictures, as large as fits
+    const w = Math.floor(Math.min((W - 4) / 2, H * 9 / 16)), h = Math.floor(w * 16 / 9), s = $('stage').style;
+    s.setProperty('--w', w + 'px'); s.setProperty('--h', h + 'px'); s.setProperty('--l', Math.floor((W - 2 * w - 4) / 2) + 'px'); s.setProperty('--t', Math.floor((H - h) / 2) + 'px');
+  }
+  const w = $('pane').clientWidth, h = $('pane').clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; if (!play) camera.fov = viewFov(); camera.updateProjectionMatrix(); redraw();
+}
+new ResizeObserver(size).observe($('stage'));
+renderer.setAnimationLoop(now => {
+  if (play) followPhone();
+  else {
+    if (fly) { let u = Math.min(1, (now - fly.t) / 900); u = u < 0 ? 0 : u; const e = u * u * (3 - 2 * u); camera.position.lerpVectors(fly.a, fly.b, e); controls.target.lerpVectors(fly.c, fly.d, e); redraw(); if (u === 1) fly = null; }
+    controls.update();
+    const c = camera.position, was = c.clone(); // stay inside the room and in front of the partitions
+    c.set(Math.min(1.5, Math.max(-.40, c.x)), Math.min(1.78, Math.max(.03, c.y)), Math.min(2.2, Math.max(-.30, c.z)));
+    if (!c.equals(was)) { camera.lookAt(controls.target); redraw(); }
+  }
+  if (dirty) { dirty = false; renderer.render(scene, camera); }
+});
+window.viewer = {camera, controls, renderer, redraw};
+start().catch(fail);
+</script></body></html>
